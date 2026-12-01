@@ -192,7 +192,8 @@ def _claude_cli(model: str, system: str, prompt: str, max_tokens: int) -> tuple[
          "--system-prompt", system],
         input=prompt, capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir())
     if out.returncode != 0:
-        raise RuntimeError(f"claude -p failed (exit {out.returncode}): {(out.stderr or out.stdout).strip()[-400:]}")
+        detail = "\n".join(s.strip() for s in (out.stdout, out.stderr) if s.strip())
+        raise RuntimeError(f"claude -p failed (exit {out.returncode}): {detail[-600:]}")
     text = out.stdout.strip()
     return text, approx_tokens(system + prompt), approx_tokens(text)
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from collections import defaultdict
 
@@ -43,8 +44,10 @@ def load_questions() -> list[dict]:
 def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
-    # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
+    gold_set = set(gold)
+    if not gold_set:
+        return None
+    return len(gold_set & set(pages)) / len(gold_set)
 
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
@@ -60,12 +63,42 @@ Special cases:
 Ignore citation format and wording."""
 
 
+def _parse_verdict(text: str) -> dict:
+    """The judge sometimes revises itself and prints several JSON objects; the last one with a
+    "score" is its final verdict. llm.parse_json would take the span from the first "{" to the
+    last "}", which is not valid JSON in that case, and the row would silently score 0."""
+    decoder = json.JSONDecoder()
+    found = None
+    for m in re.finditer(r"\{", text):
+        try:
+            obj, _ = decoder.raw_decode(text, m.start())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and "score" in obj:
+            found = obj
+    if found is None:
+        parsed = llm.parse_json(text, default={})
+        found = parsed if isinstance(parsed, dict) else {}
+    return found
+
+
 def judge(q: dict, answer: str) -> dict:
     """LLM-as-judge on the strong tier. Returns {"score": float in {0, 0.5, 1}, "reason": str}.
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
-    # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
+    if q["type"] == "unanswerable" and ABSTAIN in answer.lower():
+        return {"score": 1.0, "reason": "abstained on an unanswerable question"}
+    expected = q.get("expected", "")
+    reference = "\n".join(f"- {e}" for e in expected) if isinstance(expected, list) else str(expected)
+    prompt = (f"Question: {q['question']}\n\nReference answer:\n{reference}\n\n"
+              f"Answer to grade:\n{answer or '(empty)'}\n\nReply with the JSON object only.")
+    verdict = _parse_verdict(llm.chat(prompt, system=JUDGE_SYSTEM, tier="strong", max_tokens=300))
+    try:
+        raw = float(verdict.get("score"))
+    except (TypeError, ValueError):
+        raw = 0.0
+    score = float(min((0.0, 0.5, 1.0), key=lambda a: abs(a - raw)))
+    return {"score": score, "reason": str(verdict.get("reason", "") or "unparseable judge reply")}
 
 
 # --------------------------------------------------------------------------- run
